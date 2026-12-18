@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,11 +14,13 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/sys/unix"
 )
 
 const searchPath = "/usr/local/bin:/usr/bin:/bin"
+const containerPath = searchPath + ":/usr/local/sbin:/usr/sbin:/sbin"
 const maxOutput = 1 << 20
 const maxTime = 30 * time.Minute
 
@@ -41,24 +42,75 @@ type result struct {
 	TimedOut, Truncated    bool
 }
 
+// Keep a fixed prefix and use the second half as a ring once the stream
+// overflows. Small writes must not cause a copy of the entire tail.
 type capture struct {
-	buf       bytes.Buffer
+	data      []byte
+	next      int
 	truncated bool
 }
 
+const cutMarker = "\n[... output truncated by Linux runner ...]\n"
+
 func (b *capture) Write(p []byte) (int, error) {
-	n := min(len(p), maxOutput-b.buf.Len())
-	b.truncated = b.truncated || n < len(p)
-	b.buf.Write(p[:n])
-	return len(p), nil
+	size := len(p)
+	n := min(size, maxOutput-len(b.data))
+	b.data = append(b.data, p[:n]...)
+	p = p[n:]
+	if len(p) == 0 {
+		return size, nil
+	}
+	b.truncated = true
+	tail := b.data[maxOutput/2:]
+	if len(p) >= len(tail) {
+		p = p[len(p)-len(tail):]
+		b.next = 0
+	}
+	n = copy(tail[b.next:], p)
+	copy(tail, p[n:])
+	b.next = (b.next + len(p)) % len(tail)
+	return size, nil
+}
+
+func (b *capture) String() string {
+	if !b.truncated {
+		return string(b.data)
+	}
+	head := maxOutput/2 - len(cutMarker)
+	for head > 0 && !utf8.RuneStart(b.data[head]) {
+		head--
+	}
+	tail := b.data[maxOutput/2:]
+	var out strings.Builder
+	out.Grow(maxOutput)
+	out.Write(b.data[:head])
+	out.WriteString(cutMarker)
+	start := b.next
+	for range len(tail) {
+		if utf8.RuneStart(tail[start]) {
+			if start < b.next {
+				out.Write(tail[start:b.next])
+			} else {
+				out.Write(tail[start:])
+				out.Write(tail[:b.next])
+			}
+			break
+		}
+		start = (start + 1) % len(tail)
+	}
+	return out.String()
 }
 
 func (w *workspace) executable(program, cwd string) (string, error) {
 	if program == "" || strings.ContainsRune(program, 0) {
 		return "", fs.ErrInvalid
 	}
+	paths := searchPath
+	if w.container != nil {
+		paths = containerPath
+	}
 	if !strings.Contains(program, "/") {
-		for _, d := range filepath.SplitList(searchPath) {
+		for _, d := range filepath.SplitList(paths) {
 			p := filepath.Join(d, program)
 			if st, err := os.Stat(p); err == nil && st.Mode().IsRegular() && st.Mode()&0111 != 0 {
 				return p, nil
@@ -70,7 +122,10 @@ func (w *workspace) executable(program, cwd string) (string, error) {
 		program = filepath.Join(cwd, program)
 	}
 	p := filepath.Clean(program)
-	for _, d := range filepath.SplitList(searchPath) {
+	if w.container != nil {
+		return p, nil
+	}
+	for _, d := range filepath.SplitList(paths) {
 		if strings.HasPrefix(p, d+"/") {
 			return p, nil
 		}
@@ -135,6 +190,9 @@ func (w *workspace) run(ctx context.Context, c command, in io.Reader, out, stder
 // Pass open directories, not names that can be swapped for symlinks between
 // validation and the child applying the policy. FD 3 closes on successful exec.
 func (w *workspace) launch(ctx context.Context, dir string, c command, in io.Reader, out, stderr io.Writer, ready func() error) (result, error) {
+	if w.container != nil {
+		return w.container(ctx, filepath.Join(w.root.Name(), dir), c, in, out, stderr, ready)
+	}
 	base, err := w.root.Open(".")
 	if err != nil {
 		return result{}, err
@@ -199,6 +257,10 @@ func (w *workspace) launch(ctx context.Context, dir string, c command, in io.Rea
 	if err != nil {
 		return result{}, err
 	}
+	return commandResult(cmd, waited)
+}
+
+func commandResult(cmd *exec.Cmd, waited error) (result, error) {
 	var exit *exec.ExitError
 	if waited != nil && !errors.As(waited, &exit) && !errors.Is(waited, exec.ErrWaitDelay) {
 		return result{}, waited
@@ -214,7 +276,7 @@ func (w *workspace) launch(ctx context.Context, dir string, c command, in io.Rea
 func (w *workspace) execute(ctx context.Context, c command) (result, error) {
 	var out, stderr capture
 	res, err := w.run(ctx, c, nil, &out, &stderr, nil)
-	res.Stdout, res.Stderr = out.buf.String(), stderr.buf.String()
+	res.Stdout, res.Stderr = out.String(), stderr.String()
 	res.Truncated = out.truncated || stderr.truncated
 	return res, err
 }
@@ -222,7 +284,11 @@ func (w *workspace) execute(ctx context.Context, c command) (result, error) {
 func (w *workspace) probe(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	res, err := w.launch(ctx, ".", command{}, nil, nil, os.Stderr, nil)
+	var check command
+	if w.container != nil {
+		check = command{Program: "/bin/sh", Args: []string{"-c", ":"}}
+	}
+	res, err := w.launch(ctx, ".", check, nil, nil, os.Stderr, nil)
 	if err != nil {
 		return err
 	}

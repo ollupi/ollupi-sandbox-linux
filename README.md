@@ -1,6 +1,6 @@
 # ollupi-sandbox-linux
 
-供 Ollupi 在单个 Linux 任务目录里执行文件操作和命令的独立 Go runner。每个评测容器启动一个进程，使用已有的工作区 HTTP 和 WebSocket 协议。工具命令在独立子进程中应用 [Landlock](https://docs.kernel.org/userspace-api/landlock.html) 和 [seccomp](https://docs.kernel.org/userspace-api/seccomp_filter.html)。不依赖 Ollupi 主仓库，也不链接 harnessbox。
+供 Ollupi 在单个 Linux 任务目录里执行文件操作和命令的独立 Go runner。每个评测容器启动一个进程，使用已有的工作区 HTTP 和 WebSocket 协议。默认构建的工具命令在独立子进程中应用 [Landlock](https://docs.kernel.org/userspace-api/landlock.html) 和 [seccomp](https://docs.kernel.org/userspace-api/seccomp_filter.html)。不依赖 Ollupi 主仓库，也不链接 harnessbox。
 
 ## 构建与测试
 
@@ -53,12 +53,20 @@ ARCHES=arm64 sh eval/build.sh
 
 独立运行 Linux Eval 时，默认在 agent 同目录查找 ollupi-sandbox-linux，也可以通过 OLLUPI_LINUX_SANDBOX_BIN 指定绝对路径。没有 runner 时直接报错。
 
-## 执行边界
+## 受信任的一次性 Docker 评测
+
+生产环境和普通评测使用默认构建。运行 Ollupi Eval 时显式设置 `OLLUPI_EVAL_PROFILE=container` 才会构建带 `harbor` 标签的专用 runner 并传入 `-harbor-container`。该选项要求 `-supervised`、Docker 容器标记和无 Docker 套接字。默认构建不提供该选项。HTTP 请求无法开关模式。
+
+在这种模式中，命令按容器用户权限运行，隔离由 Docker 提供。命令可按容器网络策略访问网络、写入用户有权写入的系统目录，并将后台服务留到判分阶段。文件 API 仍限定在任务目录。服务应重定向标准流，判分后销毁容器。命令超时仍会清理进程组。使用临时凭据，模型客户端与命令位于同一容器。仅用于受信任的任务和镜像，禁止特权容器、宿主机命名空间、敏感挂载和宿主机凭据。启动检查不能代替部署方核实这些条件。
+
+可用 `go test -tags harbor -c -o build/runner.test` 构建额外测试，在上面的一次性 Docker 环境中运行。
+
+## 默认执行边界
 
 - 文件 API 使用 Go [os.Root](https://pkg.go.dev/os#Root) 在任务目录内打开文件，写入用临时文件和重命名。命令启动前用已打开的目录描述符确定授权目录和工作目录。只接受整个任务目录作为命令写入范围。
 - 允许读取和执行 /usr、/bin、/sbin、/lib、/lib64 下的系统工具，允许读取动态库缓存、时区和随机源，允许访问 /dev/null。命令从干净环境启动，HOME 和 TMPDIR 指向任务目录。默认拒绝新建网络套接字、提权、挂载、创建命名空间和切换进程组。模型连接由外部 agent 单独建立。
 - /v1/workspaces/ 支持 open、close、stat、readDir、openFile、writeFile、directory、canonical、check、checkRead、checkWrite、makeDir、folder、same、move、trash、executable、run 和 WebSocket start。trash 移到任务目录内的 .trash。没有交互终端、全权限命令或远程仓库克隆。
-- 最多同时处理 16 个工作区请求，普通请求体上限 16 MiB。Timeout 以纳秒计，缺省和上限为 30 分钟。run 的标准输出、错误输出各保留前 1 MiB，超出时设置 Truncated。主命令退出或取消时清理整个命令进程组，后台进程不能跨命令保留。
+- 最多同时处理 16 个工作区请求，普通请求体上限 16 MiB。Timeout 以纳秒计，缺省和上限为 30 分钟。run 的标准输出、错误输出各保留最多 1 MiB，超出时保留首尾并在中间插入省略标记，同时设置 Truncated。主命令退出或取消时清理整个命令进程组，后台进程不能跨命令保留。
 - 部署仍须使用独立容器或 VM 限制进程、内存、CPU 和磁盘。策略不隐藏全部路径元数据，不提供独立 PID 或挂载命名空间。勿把共享宿主机或多租户数据直接交给这个任务 runner。依赖外网、修改系统目录或启动持久服务的题目，应分别验证兼容性。
 
 ## 选型记录

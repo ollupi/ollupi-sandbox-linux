@@ -16,7 +16,10 @@ import (
 )
 
 // One runner owns one private, existing task directory for its lifetime.
-type workspace struct{ root *os.Root }
+type workspace struct {
+	root      *os.Root
+	container func(context.Context, string, command, io.Reader, io.Writer, io.Writer, func() error) (result, error)
+}
 
 func openWorkspace(path string) (*workspace, error) {
 	if !filepath.IsAbs(path) {
@@ -145,7 +148,11 @@ func (w *workspace) dispatch(ctx context.Context, op string, q request) (any, er
 	base := w.root.Name()
 	switch op {
 	case "open":
-		return map[string]any{"Roots": []string{base}, "Summary": "Linux task sandbox. Workspace only, offline. No full access.", "Terminal": false, "CanEscalate": false}, nil
+		summary := "Linux task sandbox. Workspace only, offline. No full access."
+		if w.container != nil {
+			summary = "Disposable Linux container. File tools operate in the workspace. Commands have the container user's permissions."
+		}
+		return map[string]any{"Roots": []string{base}, "Summary": summary, "Terminal": false, "CanEscalate": false}, nil
 	case "close":
 		return nil, nil
 	case "run":

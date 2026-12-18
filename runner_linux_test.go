@@ -224,3 +224,33 @@ func TestCancellationStopsChildren(t *testing.T) {
 		t.Fatal("cancelled command left a child alive")
 	}
 }
+
+func TestCaptureKeepsBothEnds(t *testing.T) {
+	for _, size := range []int{0, maxOutput - 1, maxOutput, maxOutput + 1, 3*maxOutput + 91} {
+		input := make([]byte, size)
+		for i := range input {
+			input[i] = byte('a' + i%23)
+		}
+		for _, chunk := range []int{1, 65533, 4 * maxOutput} {
+			var c capture
+			for pos := 0; pos < size; pos += chunk {
+				part := input[pos:min(pos+chunk, size)]
+				if n, err := c.Write(part); err != nil || n != len(part) {
+					t.Fatal(n, err)
+				}
+			}
+			want := string(input)
+			if size > maxOutput {
+				want = want[:maxOutput/2-len(cutMarker)] + cutMarker + want[size-maxOutput/2:]
+			}
+			if c.String() != want || c.truncated != (size > maxOutput) {
+				t.Fatalf("size %d chunk %d", size, chunk)
+			}
+		}
+	}
+	var c capture
+	c.Write([]byte(strings.Repeat("测试", maxOutput/3) + "final error"))
+	if got := c.String(); strings.ContainsRune(got, '�') || !strings.HasSuffix(got, "final error") || !strings.HasPrefix(got, "测试") {
+		t.Fatal("split a UTF-8 character or lost the diagnostic")
+	}
+}

@@ -25,6 +25,9 @@ import (
 	"github.com/coder/websocket/wsjson"
 )
 
+var containerMode bool
+var configureContainer func(*workspace, bool) error
+
 func main() {
 	if len(os.Args) == 3 && os.Args[1] == "--child" {
 		var c command
@@ -59,6 +62,11 @@ func serve(root string, port uint, supervised bool) error {
 		return err
 	}
 	defer w.root.Close()
+	if containerMode {
+		if err := configureContainer(w, supervised); err != nil {
+			return err
+		}
+	}
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer cancel()
 	if err = w.probe(ctx); err != nil {
