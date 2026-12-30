@@ -81,3 +81,7 @@ Test the `harbor` profile with `go test -tags harbor -c -o build/runner.test` in
 - **Supported endpoints** (`/v1/workspaces/*`): `open`, `close`, `stat`, `readDir`, `openFile`, `writeFile`, `directory`, `canonical`, `check`, `checkRead`, `checkWrite`, `makeDir`, `folder`, `same`, `move`, `trash` (moves to `.trash`), `executable`, `run`, and WebSocket `start`. No interactive PTY, full-access commands, or remote git clones.
 - **Limits**: Up to 16 concurrent workspace requests, 16 MiB request body limit, 30-minute default/max timeout (nanoseconds), 1 MiB stdout and 1 MiB stderr caps (head/tail preserved with truncation marker). Process groups are killed on exit or cancellation.
 - **Host requirement**: Always run inside a dedicated container or VM with CPU, memory, PID, and disk limits. Do not expose shared hosts or multi-tenant data directly to this runner.
+
+## License
+
+Ollupi's Linux runner code uses the [MIT License](LICENSE). The Go runtime and dependencies retain their own licenses. Include [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES) with binary distributions and update it when the linked dependencies change.
